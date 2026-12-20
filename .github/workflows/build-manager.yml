@@ -298,6 +298,11 @@ jobs:
           fi
 
           ./gradlew assembleRelease "${GRADLE_ARGS[@]}"
+          
+      - name: Locate generated APK
+        run: |
+          echo "Searching for APK files..."
+          find manager/app/build/outputs -type f -name "*.apk" -print
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
