@@ -1,3 +1,4 @@
+
 name: Build Manager
 
 on:
@@ -64,12 +65,14 @@ jobs:
       keystore: ${{ steps.gen.outputs.keystore }}
       keystore_password: ${{ steps.gen.outputs.keystore_password }}
       key_password: ${{ steps.gen.outputs.key_password }}
+
     steps:
       - name: Generate fresh keystore
         id: gen
         run: |
           KEYSTORE_PASSWORD=$(openssl rand -hex 32)
           KEY_PASSWORD=$(openssl rand -hex 32)
+
           echo "keystore_password=$KEYSTORE_PASSWORD" >> $GITHUB_OUTPUT
           echo "key_password=$KEY_PASSWORD" >> $GITHUB_OUTPUT
 
@@ -98,6 +101,7 @@ jobs:
 
           SIZE_DEC=$(stat -c%s manager-cert.der)
           SIZE_HEX=$(printf '0x%04x' "$SIZE_DEC")
+
           echo "expected_size=$SIZE_HEX" >> $GITHUB_OUTPUT
 
           HASH=$(sha256sum manager-cert.der | awk '{print $1}')
@@ -105,12 +109,14 @@ jobs:
 
           echo "Certificate size: $SIZE_HEX ($SIZE_DEC bytes)"
           echo "Certificate hash: $HASH"
+
   build-lkm:
-      needs: generate-key
-      uses: ./.github/workflows/build-lkm.yml
-      with:
-        expected_pr_build_size: ${{ inputs.expected_size || needs.generate-key.outputs.expected_size || '' }}
-        expected_pr_build_hash: ${{ inputs.expected_hash || needs.generate-key.outputs.expected_hash || '' }}
+    needs: generate-key
+    uses: ./.github/workflows/build-lkm.yml
+    with:
+      expected_pr_build_size: ${{ inputs.expected_size || needs.generate-key.outputs.expected_size || '' }}
+      expected_pr_build_hash: ${{ inputs.expected_hash || needs.generate-key.outputs.expected_hash || '' }}
+
   build-ksuinit:
     uses: ./.github/workflows/ksuinit.yml
 
@@ -153,28 +159,35 @@ jobs:
           BG_COLOR: ${{ inputs.bg_color }}
         run: |
           set -e
+
           SOURCE="$GITHUB_WORKSPACE/$ICON_PATH"
-          RES="$GITHUB_WORKSPACE/manager/app/src/main/res"
+          RES="$GITHUB_WORKSPACE/manager/mobile/src/main/res"
+
           if [ ! -f "$SOURCE" ]; then
             echo "Icon file not found: $ICON_PATH"
             exit 1
           fi
+
           if [ "$(file --brief --mime-type "$SOURCE")" != "image/png" ]; then
             echo "The icon must be a PNG file."
             exit 1
           fi
+
           if ! command -v convert >/dev/null 2>&1 || ! command -v identify >/dev/null 2>&1; then
             sudo apt-get update
             sudo apt-get install -y imagemagick
           fi
+
           mkdir -p "$RES/drawable-nodpi" "$RES/mipmap-anydpi"
 
           IS_OPAQUE=$(identify -format '%[opaque]' "$SOURCE" 2>/dev/null || echo "True")
           BG_HEX=$(convert "$SOURCE" -auto-orient -format '%[hex:p{0,0}]' info: 2>/dev/null || echo "FFFFFF")
+
           if [ -n "$BG_COLOR" ]; then
             BG_HEX="$BG_COLOR"
             BG_HEX="${BG_HEX#\#}"
           fi
+
           if [ -z "$BG_HEX" ]; then
             BG_HEX="FFFFFF"
           fi
@@ -225,6 +238,7 @@ jobs:
           for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
             DIR="$RES/mipmap-$density"
             [ -d "$DIR" ] || continue
+
             case "$density" in
               mdpi) SIZE=48 ;;
               hdpi) SIZE=72 ;;
@@ -232,6 +246,7 @@ jobs:
               xxhdpi) SIZE=144 ;;
               xxxhdpi) SIZE=192 ;;
             esac
+
             if [ "$IS_OPAQUE" = "True" ]; then
               convert "$SOURCE" \
                 -auto-orient \
@@ -265,6 +280,7 @@ jobs:
           GEN_KEY_PASSWORD: ${{ needs.generate-key.outputs.key_password }}
         run: |
           echo "$GEN_KEYSTORE" | base64 -d > key.jks
+
           {
             echo "KEYSTORE_PASSWORD=$GEN_KEYSTORE_PASSWORD"
             echo "KEY_ALIAS=manager"
@@ -298,24 +314,27 @@ jobs:
           fi
 
           ./gradlew assembleRelease "${GRADLE_ARGS[@]}"
-          
+
       - name: Locate generated APK
         run: |
           echo "Searching for APK files..."
-          find manager/app/build/outputs -type f -name "*.apk" -print
+          find mobile/build/outputs -type f -name "*.apk" -print
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
           name: manager-gradle
-          path: manager/app/build/outputs/apk/release/*.apk
+          path: manager/mobile/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Upload mappings
         if: ${{ github.event_name != 'pull_request' || github.ref_type == 'tag' }}
         uses: actions/upload-artifact@v7
         with:
           name: mappings
-          path: manager/app/build/outputs/mapping/release/
+          path: manager/mobile/build/outputs/mapping/release/
+          if-no-files-found: warn
 
   repack-manager:
     needs: [build-manager, build-ksud, generate-key]
@@ -383,3 +402,4 @@ jobs:
         with:
           name: manager
           path: dist/*.apk
+          if-no-files-found: error
