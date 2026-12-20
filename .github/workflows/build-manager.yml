@@ -59,6 +59,7 @@ on:
 jobs:
   generate-key:
     runs-on: ubuntu-latest
+
     outputs:
       expected_size: ${{ steps.extract.outputs.expected_size }}
       expected_hash: ${{ steps.extract.outputs.expected_hash }}
@@ -73,8 +74,8 @@ jobs:
           KEYSTORE_PASSWORD=$(openssl rand -hex 32)
           KEY_PASSWORD=$(openssl rand -hex 32)
 
-          echo "keystore_password=$KEYSTORE_PASSWORD" >> $GITHUB_OUTPUT
-          echo "key_password=$KEY_PASSWORD" >> $GITHUB_OUTPUT
+          echo "keystore_password=$KEYSTORE_PASSWORD" >> "$GITHUB_OUTPUT"
+          echo "key_password=$KEY_PASSWORD" >> "$GITHUB_OUTPUT"
 
           keytool -genkeypair \
             -alias manager \
@@ -86,7 +87,7 @@ jobs:
             -storetype JKS \
             -keystore manager-key.jks
 
-          echo "keystore=$(base64 -w 0 manager-key.jks)" >> $GITHUB_OUTPUT
+          echo "keystore=$(base64 -w 0 manager-key.jks)" >> "$GITHUB_OUTPUT"
 
       - name: Extract certificate hash and size
         id: extract
@@ -102,10 +103,10 @@ jobs:
           SIZE_DEC=$(stat -c%s manager-cert.der)
           SIZE_HEX=$(printf '0x%04x' "$SIZE_DEC")
 
-          echo "expected_size=$SIZE_HEX" >> $GITHUB_OUTPUT
+          echo "expected_size=$SIZE_HEX" >> "$GITHUB_OUTPUT"
 
           HASH=$(sha256sum manager-cert.der | awk '{print $1}')
-          echo "expected_hash=$HASH" >> $GITHUB_OUTPUT
+          echo "expected_hash=$HASH" >> "$GITHUB_OUTPUT"
 
           echo "Certificate size: $SIZE_HEX ($SIZE_DEC bytes)"
           echo "Certificate hash: $HASH"
@@ -152,6 +153,10 @@ jobs:
         with:
           fetch-depth: 0
 
+      # ---------------------------------------------
+      # CUSTOM LAUNCHER ICON
+      # ---------------------------------------------
+
       - name: Prepare custom launcher icon
         if: ${{ inputs.icon_path != '' }}
         env:
@@ -178,9 +183,12 @@ jobs:
             sudo apt-get install -y imagemagick
           fi
 
-          mkdir -p "$RES/drawable-nodpi" "$RES/mipmap-anydpi"
+          mkdir -p \
+            "$RES/drawable-nodpi" \
+            "$RES/mipmap-anydpi-v26"
 
           IS_OPAQUE=$(identify -format '%[opaque]' "$SOURCE" 2>/dev/null || echo "True")
+
           BG_HEX=$(convert "$SOURCE" -auto-orient -format '%[hex:p{0,0}]' info: 2>/dev/null || echo "FFFFFF")
 
           if [ -n "$BG_COLOR" ]; then
@@ -192,6 +200,7 @@ jobs:
             BG_HEX="FFFFFF"
           fi
 
+          # Generate foreground image.
           if [ "$IS_OPAQUE" = "True" ]; then
             convert "$SOURCE" \
               -auto-orient \
@@ -215,9 +224,11 @@ jobs:
               "$RES/drawable-nodpi/custom_launcher_foreground.png"
           fi
 
+          # Generate background image.
           convert -size 432x432 "xc:#$BG_HEX" \
             "$RES/drawable-nodpi/custom_launcher_background.png"
 
+          # Generate monochrome icon.
           convert "$RES/drawable-nodpi/custom_launcher_foreground.png" \
             -colorspace Gray \
             -negate \
@@ -226,7 +237,8 @@ jobs:
             -alpha extract \
             "$RES/drawable-nodpi/custom_launcher_monochrome.png"
 
-          cat > "$RES/mipmap-anydpi/ic_launcher_kowsu.xml" <<'XML'
+          # Use the exact resource name referenced by AndroidManifest.xml.
+          cat > "$RES/mipmap-anydpi-v26/ic_launcher.xml" <<'XML'
           <?xml version="1.0" encoding="utf-8"?>
           <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
               <background android:drawable="@drawable/custom_launcher_background" />
@@ -235,6 +247,7 @@ jobs:
           </adaptive-icon>
           XML
 
+          # Generate legacy launcher icons for older Android versions.
           for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
             DIR="$RES/mipmap-$density"
             [ -d "$DIR" ] || continue
@@ -271,7 +284,12 @@ jobs:
             fi
           done
 
-          echo "Custom manager icon generated (opaque=$IS_OPAQUE, bg=#$BG_HEX, auto-detected, monochrome=yes)."
+          echo "Custom launcher icon generated successfully."
+          echo "Background: #$BG_HEX"
+
+      # ---------------------------------------------
+      # SIGNING CONFIGURATION
+      # ---------------------------------------------
 
       - name: Write signing properties
         env:
@@ -297,6 +315,10 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
 
+      # ---------------------------------------------
+      # BUILD MANAGER
+      # ---------------------------------------------
+
       - name: Build with Gradle
         run: |
           GRADLE_ARGS=()
@@ -320,6 +342,26 @@ jobs:
           echo "Searching for APK files..."
           find mobile/build/outputs -type f -name "*.apk" -print
 
+      - name: Verify manager APK JNI library
+        run: |
+          set -e
+
+          APK=$(find mobile/build/outputs/apk/release -type f -name "*.apk" | head -n 1)
+
+          if [ -z "$APK" ]; then
+            echo "ERROR: Manager APK was not generated."
+            exit 1
+          fi
+
+          echo "Checking: $APK"
+
+          unzip -Z1 "$APK" | grep -Fxq "lib/arm64-v8a/libkernelsu.so" || {
+            echo "ERROR: libkernelsu.so is missing from the manager APK."
+            exit 1
+          }
+
+          echo "Manager APK contains libkernelsu.so."
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
@@ -335,6 +377,10 @@ jobs:
           name: mappings
           path: manager/mobile/build/outputs/mapping/release/
           if-no-files-found: warn
+
+  # =============================================
+  # REPACK MANAGER
+  # =============================================
 
   repack-manager:
     needs: [build-manager, build-ksud, generate-key]
@@ -359,19 +405,50 @@ jobs:
           name: ksud-aarch64-linux-android
           path: artifacts/ksud-aarch64-linux-android
 
+      # ---------------------------------------------
+      # STAGE INPUT FILES
+      # ---------------------------------------------
+
       - name: Place manager apk and ksud artifacts
         run: |
+          set -e
+
           mkdir -p manager/app/build/outputs/apk/release
 
           APK=$(find artifacts/manager-gradle -type f -name "*.apk" | head -n 1)
-          test -n "$APK"
+
+          if [ -z "$APK" ]; then
+            echo "ERROR: manager-gradle APK not found."
+            exit 1
+          fi
+
+          echo "Manager input APK: $APK"
+
+          # Verify the JNI library before repacking.
+          unzip -Z1 "$APK" | grep -Fxq "lib/arm64-v8a/libkernelsu.so" || {
+            echo "ERROR: Input APK does not contain libkernelsu.so."
+            exit 1
+          }
+
           cp -f "$APK" manager/app/build/outputs/apk/release/
 
           mkdir -p target/aarch64-linux-android/release
 
           ARM64_KSUD=$(find artifacts/ksud-aarch64-linux-android -type f -name ksud | head -n 1)
-          test -n "$ARM64_KSUD"
+
+          if [ -z "$ARM64_KSUD" ]; then
+            echo "ERROR: ARM64 ksud binary not found."
+            exit 1
+          fi
+
           cp -f "$ARM64_KSUD" target/aarch64-linux-android/release/ksud
+
+          echo "Input JNI library verified."
+          echo "ARM64 ksud staged successfully."
+
+      # ---------------------------------------------
+      # SIGNING
+      # ---------------------------------------------
 
       - name: Prepare signing inputs
         env:
@@ -380,13 +457,20 @@ jobs:
           GEN_KEY_PASSWORD: ${{ needs.generate-key.outputs.key_password }}
         run: |
           echo "$GEN_KEYSTORE" | base64 -d > manager-key.jks
-          echo "SIGN_KEYSTORE_FILE=manager-key.jks" >> $GITHUB_ENV
-          echo "SIGN_KEY_ALIAS=manager" >> $GITHUB_ENV
-          echo "SIGN_KEYSTORE_PASSWORD=$GEN_KEYSTORE_PASSWORD" >> $GITHUB_ENV
-          echo "SIGN_KEY_PASSWORD=$GEN_KEY_PASSWORD" >> $GITHUB_ENV
+
+          echo "SIGN_KEYSTORE_FILE=manager-key.jks" >> "$GITHUB_ENV"
+          echo "SIGN_KEY_ALIAS=manager" >> "$GITHUB_ENV"
+          echo "SIGN_KEYSTORE_PASSWORD=$GEN_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "SIGN_KEY_PASSWORD=$GEN_KEY_PASSWORD" >> "$GITHUB_ENV"
+
+      # ---------------------------------------------
+      # REPACK AND RESIGN
+      # ---------------------------------------------
 
       - name: Repack and resign
         run: |
+          set -e
+
           python3 repack_apk.py repack \
             -b release \
             -t release \
@@ -396,6 +480,42 @@ jobs:
             -P "$SIGN_KEYSTORE_PASSWORD" \
             -S "$SIGN_KEY_PASSWORD" \
             --strip
+
+      # ---------------------------------------------
+      # VERIFY FINAL APK
+      # ---------------------------------------------
+
+      - name: Verify final APK native libraries
+        run: |
+          set -e
+
+          APK=$(find dist -maxdepth 1 -type f -name "*.apk" | head -n 1)
+
+          if [ -z "$APK" ]; then
+            echo "ERROR: Final APK was not generated."
+            exit 1
+          fi
+
+          echo "Final APK: $APK"
+
+          echo "Native libraries in final APK:"
+          unzip -Z1 "$APK" | grep -E '^lib/arm64-v8a/.*\.so$'
+
+          unzip -Z1 "$APK" | grep -Fxq "lib/arm64-v8a/libkernelsu.so" || {
+            echo "ERROR: FINAL APK IS MISSING libkernelsu.so"
+            exit 1
+          }
+
+          unzip -Z1 "$APK" | grep -Fxq "lib/arm64-v8a/libksud.so" || {
+            echo "ERROR: FINAL APK IS MISSING libksud.so"
+            exit 1
+          }
+
+          echo "SUCCESS: Both required native libraries are present."
+
+      # ---------------------------------------------
+      # UPLOAD FINAL APK
+      # ---------------------------------------------
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
