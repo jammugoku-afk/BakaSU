@@ -105,16 +105,12 @@ jobs:
 
           echo "Certificate size: $SIZE_HEX ($SIZE_DEC bytes)"
           echo "Certificate hash: $HASH"
-
   build-lkm:
-    needs: generate-key
-    uses: ./.github/workflows/build-lkm.yml
-    with:
-      package_name: ${{ inputs.package_name }}
-      expected_size: ${{ inputs.expected_size || needs.generate-key.outputs.expected_size || '' }}
-      expected_hash: ${{ inputs.expected_hash || needs.generate-key.outputs.expected_hash || '' }}
-    secrets: inherit
-
+      needs: generate-key
+      uses: ./.github/workflows/build-lkm.yml
+      with:
+        expected_pr_build_size: ${{ inputs.expected_size || needs.generate-key.outputs.expected_size || '' }}
+        expected_pr_build_hash: ${{ inputs.expected_hash || needs.generate-key.outputs.expected_hash || '' }}
   build-ksuinit:
     uses: ./.github/workflows/ksuinit.yml
 
