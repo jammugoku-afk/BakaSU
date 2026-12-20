@@ -289,15 +289,28 @@ def repack_apk(
                 zout.writestr(entry, ksud_bytes)
 
 
+
+
 def assert_required_libs(apk_path: Path, arch_filters: List[str]) -> None:
     with ZipFile(apk_path, "r") as zf:
         names = set(zf.namelist())
-    missing = [arch for arch in arch_filters if f"lib/{arch}/libksud.so" not in names]
+
+    required_libs = [
+        "libkernelsu.so",
+        "libksud.so",
+    ]
+
+    missing = [
+        f"lib/{arch}/{lib}"
+        for arch in arch_filters
+        for lib in required_libs
+        if f"lib/{arch}/{lib}" not in names
+    ]
+
     if missing:
         raise RuntimeError(
-            "Missing libksud.so in APK for architecture(s): " + ", ".join(missing)
+            "Missing required native libraries: " + ", ".join(missing)
         )
-
 
 def validate_signing_config(signing: Dict[str, str]) -> None:
     required = ["keystore_path", "key_alias", "keystore_pass", "key_pass"]
